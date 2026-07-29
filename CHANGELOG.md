@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Test and package smoke runners now spawn subprocesses without a Windows shell,
+  so Node installations under paths containing spaces work; package smoke also
+  skips the unsupported POSIX executable-bit check and runs the package launcher
+  directly through Node on Windows.
+
 ## [2.6.3] - 2026-06-24
 
 ### Added
