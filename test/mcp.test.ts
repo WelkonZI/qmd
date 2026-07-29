@@ -9,11 +9,14 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } fr
 import { openDatabase, loadSqliteVec } from "../src/db.js";
 import type { Database } from "../src/db.js";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { getDefaultLlamaCpp, disposeDefaultLlamaCpp } from "../src/llm";
 import { unlinkSync } from "node:fs";
-import { mkdtemp, writeFile, readdir, unlink, rmdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp, readFile, writeFile, readdir, unlink, rmdir } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import YAML from "yaml";
 import type { CollectionConfig } from "../src/collections";
@@ -88,17 +91,15 @@ function initTestDatabase(db: Database): void {
 
   db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
-      name, body,
-      content='documents',
-      content_rowid='id',
+      filepath, title, body,
       tokenize='porter unicode61'
     )
   `);
 
   db.exec(`
     CREATE TRIGGER IF NOT EXISTS documents_ai AFTER INSERT ON documents BEGIN
-      INSERT INTO documents_fts(rowid, name, body)
-      SELECT new.id, new.path, content.doc
+      INSERT INTO documents_fts(rowid, filepath, title, body)
+      SELECT new.id, new.collection || '/' || new.path, new.title, content.doc
       FROM content
       WHERE content.hash = new.hash;
     END
@@ -253,7 +254,7 @@ describe("MCP Server", () => {
     };
     await writeFile(join(testConfigDir, "index.yml"), YAML.stringify(testConfig));
 
-    testDbPath = `/tmp/qmd-mcp-test-${Date.now()}.sqlite`;
+    testDbPath = join(tmpdir(), `qmd-mcp-test-${Date.now()}.sqlite`);
     testDb = openDatabase(testDbPath);
     initTestDatabase(testDb);
     seedTestData(testDb);
@@ -941,13 +942,15 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
   let baseUrl: string;
   let httpTestDbPath: string;
   let httpTestConfigDir: string;
+  let httpCollectionDir: string;
+  let httpCollectionName: string;
   // Stash original env to restore after tests
   const origIndexPath = process.env.INDEX_PATH;
   const origConfigDir = process.env.QMD_CONFIG_DIR;
 
   beforeAll(async () => {
     // Create isolated test database with seeded data
-    httpTestDbPath = `/tmp/qmd-mcp-http-test-${Date.now()}.sqlite`;
+    httpTestDbPath = join(tmpdir(), `qmd-mcp-http-test-${Date.now()}.sqlite`);
     const db = openDatabase(httpTestDbPath);
     initTestDatabase(db);
     seedTestData(db);
@@ -984,6 +987,12 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     const configPrefix = join(tmpdir(), `qmd-mcp-http-config-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     httpTestConfigDir = await mkdtemp(configPrefix);
     await writeFile(join(httpTestConfigDir, "index.yml"), YAML.stringify(httpTestConfig));
+    httpCollectionDir = await mkdtemp(join(tmpdir(), "qmd-mcp-http-collection-"));
+    httpCollectionName = basename(httpCollectionDir);
+    await writeFile(
+      join(httpCollectionDir, "fixture.md"),
+      "# MCP managed collection\n\nMCP_COLLECTION_INITIAL_MARKER",
+    );
 
     // Point createStore() at our test DB
     process.env.INDEX_PATH = httpTestDbPath;
@@ -1008,6 +1017,11 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
       const files = await readdir(httpTestConfigDir);
       for (const f of files) await unlink(join(httpTestConfigDir, f));
       await rmdir(httpTestConfigDir);
+    } catch {}
+    try {
+      const files = await readdir(httpCollectionDir);
+      for (const f of files) await unlink(join(httpCollectionDir, f));
+      await rmdir(httpCollectionDir);
     } catch {}
   });
 
@@ -1094,6 +1108,97 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     expect(toolNames).toContain("query");
     expect(toolNames).toContain("get");
     expect(toolNames).toContain("status");
+    expect(toolNames).toContain("collection_add");
+    expect(toolNames).toContain("collection_remove");
+    expect(toolNames).toContain("collection_rename");
+    expect(toolNames).toContain("index_refresh");
+
+    const removeTool = json.result.tools.find((t: any) => t.name === "collection_remove");
+    expect(removeTool.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    const refreshTool = json.result.tools.find((t: any) => t.name === "index_refresh");
+    expect(refreshTool.annotations.idempotentHint).toBe(false);
+  });
+
+  test("POST /mcp collection_remove fails closed without elicitation support", async () => {
+    await mcpRequest({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+    });
+
+    const { status, json } = await mcpRequest({
+      jsonrpc: "2.0", id: 20, method: "tools/call",
+      params: { name: "collection_remove", arguments: { name: "docs" } },
+    });
+
+    expect(status).toBe(200);
+    expect(json.result.isError).toBe(true);
+    expect(json.result.structuredContent).toMatchObject({
+      success: false,
+      error: "confirmation_not_supported",
+    });
+  });
+
+  test("POST /mcp collection_add indexes a collection and refreshes default search scope", async () => {
+    await mcpRequest({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+    });
+
+    const added = await mcpRequest({
+      jsonrpc: "2.0", id: 21, method: "tools/call",
+      params: {
+        name: "collection_add",
+        arguments: { path: httpCollectionDir },
+      },
+    });
+    expect(added.json.result.isError).not.toBe(true);
+    expect(added.json.result.structuredContent).toMatchObject({
+      success: true,
+      name: httpCollectionName,
+      path: httpCollectionDir,
+    });
+
+    const searched = await mcpRequest({
+      jsonrpc: "2.0", id: 22, method: "tools/call",
+      params: {
+        name: "query",
+        arguments: {
+          searches: [{ type: "lex", query: "MCP_COLLECTION_INITIAL_MARKER" }],
+          rerank: false,
+        },
+      },
+    });
+    expect(searched.json.result.structuredContent.results)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ file: `${httpCollectionName}/fixture.md` }),
+      ]));
+  });
+
+  test("POST /mcp collection_rename updates indexed virtual paths", async () => {
+    const renamed = await mcpRequest({
+      jsonrpc: "2.0", id: 23, method: "tools/call",
+      params: {
+        name: "collection_rename",
+        arguments: { oldName: httpCollectionName, newName: "mcp-renamed" },
+      },
+    });
+    expect(renamed.json.result.isError).not.toBe(true);
+    expect(renamed.json.result.structuredContent).toMatchObject({
+      success: true,
+      oldName: httpCollectionName,
+      newName: "mcp-renamed",
+    });
+
+    const fetched = await mcpRequest({
+      jsonrpc: "2.0", id: 24, method: "tools/call",
+      params: { name: "get", arguments: { file: "mcp-renamed/fixture.md" } },
+    });
+    expect(fetched.json.result.isError).not.toBe(true);
   });
 
   test("POST /mcp tools/call query returns results", async () => {
@@ -1153,5 +1258,69 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     expect(hit).toBeDefined();
     expect(hit.line).toBe(301);
     expect(hit.snippet).toMatch(/^\d+: @@ -3\d\d,/);
+  });
+
+  test("POST /mcp index_refresh reindexes changed files", async () => {
+    await writeFile(
+      join(httpCollectionDir, "fixture.md"),
+      "# MCP managed collection\n\nMCP_COLLECTION_REFRESHED_MARKER",
+    );
+
+    const refreshed = await mcpRequest({
+      jsonrpc: "2.0", id: 25, method: "tools/call",
+      params: { name: "index_refresh", arguments: {} },
+    });
+    expect(refreshed.json.result.isError).not.toBe(true);
+    expect(refreshed.json.result.structuredContent.success).toBe(true);
+
+    const searched = await mcpRequest({
+      jsonrpc: "2.0", id: 26, method: "tools/call",
+      params: {
+        name: "query",
+        arguments: {
+          searches: [{ type: "lex", query: "MCP_COLLECTION_REFRESHED_MARKER" }],
+          rerank: false,
+        },
+      },
+    });
+    expect(searched.json.result.structuredContent.results)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ file: "mcp-renamed/fixture.md" }),
+      ]));
+  });
+
+  test("collection_remove requires and honors explicit form elicitation", async () => {
+    const client = new Client(
+      { name: "elicitation-test-client", version: "1.0.0" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    client.setRequestHandler(ElicitRequestSchema, async request => {
+      expect(request.params.mode).toBe("form");
+      expect(request.params.message).toContain("mcp-renamed");
+      return {
+        action: "accept" as const,
+        content: { confirm: true },
+      };
+    });
+
+    const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
+    await client.connect(transport);
+    try {
+      const result = await client.callTool({
+        name: "collection_remove",
+        arguments: { name: "mcp-renamed" },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        success: true,
+        name: "mcp-renamed",
+        removed: true,
+      });
+    } finally {
+      await client.close();
+    }
+
+    const config = YAML.parse(await readFile(join(httpTestConfigDir, "index.yml"), "utf8"));
+    expect(config.collections).not.toHaveProperty("mcp-renamed");
   });
 });

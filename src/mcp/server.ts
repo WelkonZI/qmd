@@ -10,7 +10,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { Readable } from "node:stream";
+import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "url";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -31,6 +32,7 @@ import {
 } from "../index.js";
 import { getConfigPath } from "../collections.js";
 import { enableProductionMode } from "../store.js";
+import { runQmdCli, type QmdCliResult } from "./cli-runner.js";
 
 // =============================================================================
 // Types for structured content
@@ -94,6 +96,35 @@ function getPackageVersion(): string {
   } catch {
     return "unknown";
   }
+}
+
+function cliToolResult(
+  result: QmdCliResult,
+  successContent: Record<string, unknown>,
+) {
+  if (!result.success) {
+    const error = result.stderr.trim() || result.stdout.trim() || "QMD command failed";
+    const structuredContent = {
+      success: false,
+      exitCode: result.exitCode,
+      error,
+    };
+    return {
+      content: [{ type: "text" as const, text: error }],
+      structuredContent,
+      isError: true,
+    };
+  }
+
+  const output = result.stdout.trim();
+  return {
+    content: [{ type: "text" as const, text: output }],
+    structuredContent: {
+      success: true,
+      ...successContent,
+      ...(output ? { output } : {}),
+    },
+  };
 }
 
 // =============================================================================
@@ -174,8 +205,10 @@ async function createMcpServer(store: QMDStore): Promise<McpServer> {
     { instructions: await buildInstructions(store) },
   );
 
-  // Pre-fetch default collection names for search tools
-  const defaultCollectionNames = await store.getDefaultCollectionNames();
+  const configPath = getConfigPath();
+  const configName = basename(configPath, extname(configPath));
+  const indexArgs = configName !== "index" ? ["--index", configName] : [];
+  const cliEnv = { INDEX_PATH: store.dbPath };
 
   // ---------------------------------------------------------------------------
   // Resource: qmd://{path} - read-only access to documents by path
@@ -341,7 +374,7 @@ Intent-aware lex (C++ performance, not sports):
       }
 
       // Use default collections if none specified
-      const effectiveCollections = collections ?? defaultCollectionNames;
+      const effectiveCollections = collections ?? await store.getDefaultCollectionNames();
 
       // Plain `query` is auto-expanded by the SDK (expand → fuse → rerank);
       // `searches` runs the caller's typed sub-queries directly.
@@ -570,6 +603,158 @@ Intent-aware lex (C++ performance, not sports):
     }
   );
 
+  server.registerTool(
+    "collection_add",
+    {
+      title: "Add Collection",
+      description: "Add and immediately index a directory as a QMD collection.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        path: z.string().min(1).describe("Directory to index"),
+        name: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional().describe("Collection name"),
+        mask: z.string().min(1).optional().describe("Glob mask (default: **/*.md)"),
+      },
+    },
+    async ({ path, name, mask }) => {
+      const derivedName = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "root";
+      const effectiveName = name ?? derivedName;
+      if (!/^[a-zA-Z0-9_-]+$/.test(effectiveName)) {
+        const error = "Cannot derive a valid collection name from path; provide the name argument.";
+        return {
+          content: [{ type: "text" as const, text: error }],
+          structuredContent: { success: false, error: "invalid_derived_name" },
+          isError: true,
+        };
+      }
+
+      const args = [
+        ...indexArgs,
+        "collection",
+        "add",
+        "--name",
+        effectiveName,
+        ...(mask ? ["--mask", mask] : []),
+        "--",
+        path,
+      ];
+      const result = await runQmdCli(args, cliEnv);
+      return cliToolResult(result, {
+        name: effectiveName,
+        path,
+      });
+    }
+  );
+
+  server.registerTool(
+    "collection_remove",
+    {
+      title: "Remove Collection",
+      description: "Remove a QMD collection and its indexed documents after explicit user confirmation.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        name: z.string().regex(/^[a-zA-Z0-9_-]+$/).describe("Collection name"),
+      },
+    },
+    async ({ name }) => {
+      if (!server.server.getClientCapabilities()?.elicitation?.form) {
+        const text = "Client does not support form elicitation; collection was not removed.";
+        return {
+          content: [{ type: "text" as const, text }],
+          structuredContent: {
+            success: false,
+            error: "confirmation_not_supported",
+          },
+          isError: true,
+        };
+      }
+
+      const confirmation = await server.server.elicitInput({
+        mode: "form",
+        message: `Remove collection '${name}' and all of its indexed documents?`,
+        requestedSchema: {
+          type: "object",
+          properties: {
+            confirm: {
+              type: "boolean",
+              title: "Yes, remove this collection",
+            },
+          },
+          required: ["confirm"],
+        },
+      });
+
+      if (confirmation.action !== "accept" || confirmation.content?.confirm !== true) {
+        return {
+          content: [{ type: "text" as const, text: "Collection removal cancelled." }],
+          structuredContent: {
+            success: false,
+            error: "confirmation_declined",
+          },
+        };
+      }
+
+      const result = await runQmdCli(
+        [...indexArgs, "collection", "remove", "--", name],
+        cliEnv,
+      );
+      return cliToolResult(result, { name, removed: true });
+    }
+  );
+
+  server.registerTool(
+    "collection_rename",
+    {
+      title: "Rename Collection",
+      description: "Rename a QMD collection and update its virtual paths.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        oldName: z.string().regex(/^[a-zA-Z0-9_-]+$/).describe("Current collection name"),
+        newName: z.string().regex(/^[a-zA-Z0-9_-]+$/).describe("New collection name"),
+      },
+    },
+    async ({ oldName, newName }) => {
+      const result = await runQmdCli(
+        [...indexArgs, "collection", "rename", "--", oldName, newName],
+        cliEnv,
+      );
+      return cliToolResult(result, { oldName, newName });
+    }
+  );
+
+  server.registerTool(
+    "index_refresh",
+    {
+      title: "Refresh Index",
+      description: "Run qmd update for all collections, including configured update hooks.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      inputSchema: {},
+    },
+    async () => {
+      const result = await runQmdCli([...indexArgs, "update"], cliEnv);
+      return cliToolResult(result, {});
+    }
+  );
+
   return server;
 }
 
@@ -627,9 +812,6 @@ export async function startMcpHttpServer(
     dbPath: options.dbPath ?? getDefaultDbPath(),
     ...(existsSync(configPath) ? { configPath } : {}),
   });
-
-  // Pre-fetch default collection names for REST endpoint
-  const defaultCollectionNames = await store.getDefaultCollectionNames();
 
   // Session map: each client gets its own McpServer + Transport pair (MCP spec requirement).
   // The store is shared — it's stateless SQLite, safe for concurrent access.
@@ -739,7 +921,9 @@ export async function startMcpHttpServer(
         }));
 
         // Use default collections if none specified
-        const effectiveCollections = Array.isArray(params.collections) ? params.collections.map(String) : defaultCollectionNames;
+        const effectiveCollections = Array.isArray(params.collections)
+          ? params.collections.map(String)
+          : await store.getDefaultCollectionNames();
 
         const results = await store.search({
           queries,
@@ -855,7 +1039,13 @@ export async function startMcpHttpServer(
         const request = new Request(url, { method: nodeReq.method || "GET", headers, ...(rawBody ? { body: rawBody } : {}) });
         const response = await transport.handleRequest(request);
         nodeRes.writeHead(response.status, Object.fromEntries(response.headers));
-        nodeRes.end(Buffer.from(await response.arrayBuffer()));
+        if (response.body) {
+          Readable.fromWeb(
+            response.body as import("node:stream/web").ReadableStream,
+          ).pipe(nodeRes);
+        } else {
+          nodeRes.end();
+        }
         return;
       }
 
