@@ -80,7 +80,7 @@ Although the tool works perfectly fine when you just tell your agent to use it o
 - `multi_get` — Batch retrieve by glob pattern, comma-separated list, or docids
 - `status` — Index health and collection info
 - `collection_add` — Add and immediately index a directory
-- `collection_remove` — Remove a collection after explicit user confirmation
+- `collection_remove` — Remove a collection
 - `collection_rename` — Rename a collection and its virtual paths
 - `index_refresh` — Run `qmd update`, including configured update hooks
 
@@ -167,12 +167,9 @@ Point any MCP client at `http://localhost:8181/mcp` to connect.
 | `collection_add` | `path` | string | Directory to index |
 | `collection_add` | `name` | string | Optional collection name |
 | `collection_add` | `mask` | string | Optional glob mask (default `**/*.md`) |
-| `collection_remove` | `name` | string | Collection to remove; requires MCP form elicitation |
+| `collection_remove` | `name` | string | Collection to remove |
 | `collection_rename` | `oldName` | string | Existing collection name |
 | `collection_rename` | `newName` | string | New collection name |
-
-`collection_remove` fails closed when the MCP client does not support form
-elicitation. Tool arguments cannot bypass the confirmation.
 
 Unknown parameters are silently ignored (not rejected) — double-check names if
 results seem unscoped. The HTTP `/query` and `/search` endpoints return

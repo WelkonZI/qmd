@@ -654,7 +654,7 @@ Intent-aware lex (C++ performance, not sports):
     "collection_remove",
     {
       title: "Remove Collection",
-      description: "Remove a QMD collection and its indexed documents after explicit user confirmation.",
+      description: "Remove a QMD collection and its indexed documents.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -666,43 +666,6 @@ Intent-aware lex (C++ performance, not sports):
       },
     },
     async ({ name }) => {
-      if (!server.server.getClientCapabilities()?.elicitation?.form) {
-        const text = "Client does not support form elicitation; collection was not removed.";
-        return {
-          content: [{ type: "text" as const, text }],
-          structuredContent: {
-            success: false,
-            error: "confirmation_not_supported",
-          },
-          isError: true,
-        };
-      }
-
-      const confirmation = await server.server.elicitInput({
-        mode: "form",
-        message: `Remove collection '${name}' and all of its indexed documents?`,
-        requestedSchema: {
-          type: "object",
-          properties: {
-            confirm: {
-              type: "boolean",
-              title: "Yes, remove this collection",
-            },
-          },
-          required: ["confirm"],
-        },
-      });
-
-      if (confirmation.action !== "accept" || confirmation.content?.confirm !== true) {
-        return {
-          content: [{ type: "text" as const, text: "Collection removal cancelled." }],
-          structuredContent: {
-            success: false,
-            error: "confirmation_declined",
-          },
-        };
-      }
-
       const result = await runQmdCli(
         [...indexArgs, "collection", "remove", "--", name],
         cliEnv,

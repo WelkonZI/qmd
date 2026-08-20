@@ -9,9 +9,6 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } fr
 import { openDatabase, loadSqliteVec } from "../src/db.js";
 import type { Database } from "../src/db.js";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { getDefaultLlamaCpp, disposeDefaultLlamaCpp } from "../src/llm";
 import { unlinkSync } from "node:fs";
@@ -1127,25 +1124,6 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     expect(queryTool.inputSchema.properties.rerank.default).toBe(false);
   });
 
-  test("POST /mcp collection_remove fails closed without elicitation support", async () => {
-    await mcpRequest({
-      jsonrpc: "2.0", id: 1, method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
-    });
-
-    const { status, json } = await mcpRequest({
-      jsonrpc: "2.0", id: 20, method: "tools/call",
-      params: { name: "collection_remove", arguments: { name: "docs" } },
-    });
-
-    expect(status).toBe(200);
-    expect(json.result.isError).toBe(true);
-    expect(json.result.structuredContent).toMatchObject({
-      success: false,
-      error: "confirmation_not_supported",
-    });
-  });
-
   test("POST /mcp collection_add indexes a collection and refreshes default search scope", async () => {
     await mcpRequest({
       jsonrpc: "2.0", id: 1, method: "initialize",
@@ -1292,36 +1270,22 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
       ]));
   });
 
-  test("collection_remove requires and honors explicit form elicitation", async () => {
-    const client = new Client(
-      { name: "elicitation-test-client", version: "1.0.0" },
-      { capabilities: { elicitation: { form: {} } } },
-    );
-    client.setRequestHandler(ElicitRequestSchema, async request => {
-      expect(request.params.mode).toBe("form");
-      expect(request.params.message).toContain("mcp-renamed");
-      return {
-        action: "accept" as const,
-        content: { confirm: true },
-      };
+  test("collection_remove removes directly without elicitation", async () => {
+    await mcpRequest({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
     });
 
-    const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
-    await client.connect(transport);
-    try {
-      const result = await client.callTool({
-        name: "collection_remove",
-        arguments: { name: "mcp-renamed" },
-      });
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({
-        success: true,
-        name: "mcp-renamed",
-        removed: true,
-      });
-    } finally {
-      await client.close();
-    }
+    const { json } = await mcpRequest({
+      jsonrpc: "2.0", id: 27, method: "tools/call",
+      params: { name: "collection_remove", arguments: { name: "mcp-renamed" } },
+    });
+    expect(json.result.isError).not.toBe(true);
+    expect(json.result.structuredContent).toMatchObject({
+      success: true,
+      name: "mcp-renamed",
+      removed: true,
+    });
 
     const config = YAML.parse(await readFile(join(httpTestConfigDir, "index.yml"), "utf8"));
     expect(config.collections).not.toHaveProperty("mcp-renamed");
