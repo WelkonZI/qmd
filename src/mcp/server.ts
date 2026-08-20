@@ -304,7 +304,7 @@ Combine types for best results. First sub-query gets 2× weight — put your str
 
 | Goal | Approach |
 |------|----------|
-| General search (recommended) | Pass \`query\` — auto-expanded into typed variants, fused, reranked |
+| General search (recommended) | Pass \`query\` — auto-expanded into typed variants and fused; optionally reranked |
 | Know exact term/name | \`lex\` only |
 | Concept search | \`vec\` only |
 | Best recall | \`lex\` + \`vec\` |
@@ -338,7 +338,7 @@ Intent-aware lex (C++ performance, not sports):
       inputSchema: {
         query: z.string().optional().describe(
           "Plain-text query, auto-expanded by the SDK into lex/vec/hyde variants, fused via " +
-          "RRF and reranked. Recommended default for most searches. Mutually exclusive with 'searches'."
+          "RRF-ranked. Set rerank=true for LLM reranking. Mutually exclusive with 'searches'."
         ),
         searches: z.array(subSearchSchema).max(10).optional().describe(
           "Typed sub-queries to execute (lex/vec/hyde). First gets 2x weight. Use for precise " +
@@ -353,8 +353,8 @@ Intent-aware lex (C++ performance, not sports):
         intent: z.string().optional().describe(
           "Background context to disambiguate the query. Example: query='performance', intent='web page load times and Core Web Vitals'. Does not search on its own."
         ),
-        rerank: z.boolean().optional().default(true).describe(
-          "Rerank results using LLM (default: true). Set to false for faster results on CPU-only machines."
+        rerank: z.boolean().optional().default(false).describe(
+          "Rerank results using LLM (default: false). Set to true for higher-quality ranking."
         ),
       },
     },
@@ -376,7 +376,7 @@ Intent-aware lex (C++ performance, not sports):
       // Use default collections if none specified
       const effectiveCollections = collections ?? await store.getDefaultCollectionNames();
 
-      // Plain `query` is auto-expanded by the SDK (expand → fuse → rerank);
+      // Plain `query` is auto-expanded by the SDK (expand → fuse, optionally rerank);
       // `searches` runs the caller's typed sub-queries directly.
       const searchOptions = query
         ? { query }

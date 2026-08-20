@@ -1122,6 +1122,9 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     });
     const refreshTool = json.result.tools.find((t: any) => t.name === "index_refresh");
     expect(refreshTool.annotations.idempotentHint).toBe(false);
+
+    const queryTool = json.result.tools.find((t: any) => t.name === "query");
+    expect(queryTool.inputSchema.properties.rerank.default).toBe(false);
   });
 
   test("POST /mcp collection_remove fails closed without elicitation support", async () => {

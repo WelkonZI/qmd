@@ -154,7 +154,7 @@ export interface SearchOptions {
   queries?: ExpandedQuery[];
   /** Domain intent hint — steers expansion and reranking */
   intent?: string;
-  /** Rerank results using LLM (default: true) */
+  /** Rerank results using LLM (default: false) */
   rerank?: boolean;
   /** Filter to a specific collection */
   collection?: string;
@@ -397,7 +397,7 @@ export async function createStore(options: StoreOptions): Promise<QMDStore> {
         ...(opts.collection ? [opts.collection] : []),
         ...(opts.collections ?? []),
       ];
-      const skipRerank = opts.rerank === false;
+      const skipRerank = opts.rerank !== true;
 
       if (opts.queries) {
         // Pre-expanded queries — use structuredSearch

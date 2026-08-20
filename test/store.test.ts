@@ -3594,6 +3594,51 @@ describe("Embedding batching", () => {
     }
   });
 
+  test("structuredSearch skips reranking by default", async () => {
+    const store = await createTestStore();
+
+    try {
+      await insertTestDocument(store.db, "docs", {
+        name: "default-no-rerank",
+        body: "# Authentication\n\nJWT authentication guide",
+      });
+      store.rerank = vi.fn(async () => {
+        throw new Error("reranker should not run by default");
+      });
+
+      const results = await structuredSearch(store, [
+        { type: "lex", query: "authentication" },
+      ]);
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.title).toBe("Test Document");
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
+  test("hybridQuery skips reranking by default", async () => {
+    const store = await createTestStore();
+
+    try {
+      await insertTestDocument(store.db, "docs", {
+        name: "hybrid-default-no-rerank",
+        body: "# Authentication\n\nJWT authentication guide",
+      });
+      store.expandQuery = vi.fn(async () => []);
+      store.rerank = vi.fn(async () => {
+        throw new Error("reranker should not run by default");
+      });
+
+      const results = await hybridQuery(store, "authentication");
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.title).toBe("Test Document");
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
   test("generateEmbeddings rejects invalid batch limits", async () => {
     const store = await createTestStore();
 

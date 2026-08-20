@@ -21,7 +21,8 @@ qmd status                        # Show index status and collections
 qmd doctor                        # Diagnose config, index, model, and device issues
 qmd update                        # Re-index collections; configured update hooks run first
 qmd embed                         # Generate vector embeddings (uses node-llama-cpp)
-qmd query <query>                 # Search with query expansion + reranking (recommended)
+qmd query <query>                 # Hybrid search with query expansion (RRF ranking)
+qmd query <query> --rerank        # Add LLM reranking
 qmd search <query>                # Full-text keyword search (BM25, no LLM)
 qmd vsearch <query>               # Vector similarity search (no reranking)
 qmd bench <fixture.json>          # Run search-quality benchmarks
@@ -120,7 +121,8 @@ qmd multi-get "#abc123, #def456"
 --min-score <num>        # Minimum score threshold
 --full                   # Show full document content
 --intent <text>          # Describe what you're after to sharpen ranking (query)
---no-rerank              # Skip LLM reranking (faster, lower quality)
+--rerank                 # Enable LLM reranking (disabled by default)
+--no-rerank              # Skip LLM reranking (default; compatibility flag)
 --full-path              # Show on-disk paths instead of qmd:// URIs
 
 # Get / multi-get

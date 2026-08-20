@@ -614,6 +614,32 @@ describe("search (unified API)", () => {
     expect(results.length).toBeGreaterThan(0);
   });
 
+  test("search() skips reranking by default", async () => {
+    const dbPath = join(testDir, "default-no-rerank-test.sqlite");
+    const noRerankStore = await createStore({
+      dbPath,
+      config: {
+        collections: {
+          docs: { path: docsDir, pattern: "**/*.md" },
+        },
+        models: {
+          rerank: join(testDir, "missing-reranker.gguf"),
+        },
+      },
+    });
+
+    try {
+      await noRerankStore.update();
+      const results = await noRerankStore.search({
+        queries: [{ type: "lex", query: "authentication" }],
+      });
+
+      expect(results.length).toBeGreaterThan(0);
+    } finally {
+      await noRerankStore.close();
+    }
+  });
+
   test("search() forwards candidateLimit to structured search", async () => {
     const results = await store.search({
       queries: [

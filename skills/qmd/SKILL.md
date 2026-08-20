@@ -90,6 +90,7 @@ that is a job for `qmd search`, not bare `qmd query`:
 
 ```bash
 qmd query --format json --explain $'intent: ...\nlex: ...\nvec: ...'  # inspect ranking
+qmd query --rerank $'intent: ...\nlex: ...\nvec: ...'               # opt into LLM reranking
 ```
 
 If `qmd query` is slow or model/GPU setup fails, fall back to `qmd search` with
@@ -280,7 +281,8 @@ server configuration.
   line-numbered; piping breaks docid resolution, the header, and virtual paths.
 - **Do not lean on query expansion.** Write `intent:`/`lex:`/`vec:`/`hyde:`
   yourself. A bare `qmd query "user sentence"` discards the context only you
-  have. You expand the query; the model just ranks.
+  have. Results use RRF ranking by default; add `--rerank` only when LLM
+  reranking is worth the extra latency.
 - **Do not overuse semantic search.** If you know exact titles or terms, BM25 is
   faster and often better.
 - **Do not mutate indexes casually.** `qmd collection add`, `qmd update`, and

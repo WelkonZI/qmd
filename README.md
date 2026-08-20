@@ -36,7 +36,8 @@ qmd embed
 # Search across everything
 qmd search "project timeline"           # Fast keyword search
 qmd vsearch "how to deploy"             # Semantic search
-qmd query "quarterly planning process"  # Hybrid + reranking (best quality)
+qmd query "quarterly planning process"  # Hybrid search (reranking off by default)
+qmd query "quarterly planning process" --rerank  # Hybrid + reranking
 
 # Get a specific document
 qmd get "meetings/2024-01-15.md"
@@ -74,7 +75,7 @@ qmd get "docs/api-reference.md" --full
 Although the tool works perfectly fine when you just tell your agent to use it on the command line, it also exposes an MCP (Model Context Protocol) server for tighter integration.
 
 **Tools exposed:**
-- `query` — Search with typed sub-queries (`lex`/`vec`/`hyde`), combined via RRF + reranking
+- `query` — Search with typed sub-queries (`lex`/`vec`/`hyde`), combined via RRF; optional reranking
 - `get` — Retrieve a document by path or docid (with fuzzy matching suggestions)
 - `multi_get` — Batch retrieve by glob pattern, comma-separated list, or docids
 - `status` — Index health and collection info
@@ -154,7 +155,7 @@ Point any MCP client at `http://localhost:8181/mcp` to connect.
 | `query` | `limit` | number | Max results (default 10) |
 | `query` | `minScore` | number | Minimum relevance 0–1 (default 0) |
 | `query` | `candidateLimit` | number | Max candidates to rerank (default 40) |
-| `query` | `rerank` | boolean | Run LLM reranking (default **true**); set false for RRF-only |
+| `query` | `rerank` | boolean | Run LLM reranking (default **false**); set true to enable |
 | `get` | `file` | string | Path, docid (`#abc123`), or `path:from:count` (e.g. `#abc123:120:40`) |
 | `get` | `fromLine` | number | Start line (1-indexed); overrides the `:from` suffix |
 | `get` | `maxLines` | number | Limit returned lines |
@@ -240,7 +241,7 @@ const store3 = await createStore({ dbPath: './index.sqlite' })
 The unified `search()` method handles both simple queries and pre-expanded structured queries:
 
 ```typescript
-// Simple query — auto-expanded via LLM, then BM25 + vector + reranking
+// Simple query — auto-expanded via LLM, then BM25 + vector RRF
 const results = await store.search({ query: "authentication flow" })
 
 // With options
@@ -262,8 +263,8 @@ const results3 = await store.search({
   collections: ["docs", "notes"],
 })
 
-// Skip reranking for faster results
-const fast = await store.search({ query: "auth", rerank: false })
+// Enable reranking for higher-quality ranking
+const reranked = await store.search({ query: "auth", rerank: true })
 ```
 
 For direct backend access:
@@ -780,8 +781,11 @@ qmd search "authentication flow"
 # Vector search (semantic similarity)
 qmd vsearch "how to login"
 
-# Hybrid search with re-ranking (best quality)
+# Hybrid search (RRF; reranking disabled by default)
 qmd query "user authentication"
+
+# Hybrid search with LLM reranking
+qmd query "user authentication" --rerank
 ```
 
 Two aliases exist for the semantic/hybrid modes: `vector-search` (→ `vsearch`)
@@ -800,7 +804,8 @@ and `deep-search` (→ `query`).
 --explain          # Include retrieval score traces (query, JSON/CLI output)
 --index <name>     # Use named index
 --intent "<text>"  # Disambiguation context (e.g. "web page load times")
---no-rerank        # Skip LLM reranking (RRF scores only; faster on CPU)
+--rerank           # Enable LLM reranking (disabled by default)
+--no-rerank        # Skip LLM reranking (default; compatibility flag)
 -C, --candidate-limit <n>  # Max candidates to rerank (default: 40)
 --full-path        # Emit on-disk filesystem paths instead of qmd:// URIs
 
