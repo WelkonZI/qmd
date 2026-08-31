@@ -5,8 +5,8 @@ QMD queries are structured documents with typed sub-queries. Each line specifies
 ## Grammar
 
 ```ebnf
-query          = expand_query | query_document ;
-expand_query   = text | explicit_expand ;
+query          = plain_query | explicit_expand | query_document ;
+plain_query    = text ;
 explicit_expand= "expand:" text ;
 query_document = [ intent_line ] { typed_line } ;
 intent_line    = "intent:" text newline ;
@@ -28,11 +28,13 @@ newline        = "\n" ;
 
 ## Default Behavior
 
-A QMD query is either a single expand query or a multi-line query document. Any single-line query with no prefix is treated as an expand query and passed to the expansion model, which emits lex, vec, and hyde variants automatically.
+A single-line query with no prefix runs the same text through BM25 and vector search, then fuses both lists with RRF. Expansion and reranking are disabled by default.
 
 ```
-# These are equivalent and cannot be combined with typed lines:
+# Default lex + vec query:
 how does authentication work
+
+# Explicit LLM expansion:
 expand: how does authentication work
 ```
 
@@ -92,15 +94,14 @@ hyde: The API implements rate limiting using a token bucket algorithm...
 
 ## Expand Queries
 
-An expand query stands alone; it's not mixed with typed lines. You can either rely on the default untyped form or add the explicit `expand:` prefix:
+An expand query stands alone; it's not mixed with typed lines. Use the explicit `expand:` prefix or the `--expand` flag:
 
 ```
 expand: error handling best practices
-# equivalent
-error handling best practices
+qmd query --expand "error handling best practices"
 ```
 
-Both forms call the local query expansion model, which generates lex, vec, and hyde variations automatically.
+Both forms call the local query expansion model, which generates lex, vec, and hyde variations.
 
 ## Intent
 
@@ -120,7 +121,7 @@ Without intent, "performance" is ambiguous (web-perf? team health? fitness?). Wi
 
 ## Constraints
 
-- Top-level query must be either a standalone expand query or a multi-line document
+- Top-level query must be a plain query, standalone expand query, or multi-line document
 - Query documents allow only `lex`, `vec`, `hyde`, and `intent` typed lines (no `expand:` inside)
 - `lex` syntax (`-term`, `"phrase"`) only works in lex queries
 - At most one `intent:` line per query document; cannot appear alone
@@ -179,8 +180,11 @@ With intent:
 ## CLI
 
 ```bash
-# Single line (implicit expand)
+# Single line (default lex + vec)
 qmd query "how does auth work"
+
+# Explicit expansion
+qmd query --expand "how does auth work"
 
 # Multi-line with types
 qmd query $'lex: auth token\nvec: how does authentication work'

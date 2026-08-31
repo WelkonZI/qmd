@@ -304,12 +304,12 @@ Combine types for best results. First sub-query gets 2× weight — put your str
 
 | Goal | Approach |
 |------|----------|
-| General search (recommended) | Pass \`query\` — auto-expanded into typed variants and fused; optionally reranked |
+| General search (recommended) | Pass \`query\` — original text runs through lex + vec and is fused via RRF |
 | Know exact term/name | \`lex\` only |
 | Concept search | \`vec\` only |
 | Best recall | \`lex\` + \`vec\` |
 | Complex/nuanced | \`lex\` + \`vec\` + \`hyde\` |
-| Unknown vocabulary | Pass \`query\` with natural language so the server auto-expands it |
+| Unknown vocabulary | Pass \`query\` with \`expand: true\` for LLM-generated variants |
 
 ## Examples
 
@@ -337,8 +337,8 @@ Intent-aware lex (C++ performance, not sports):
       annotations: { readOnlyHint: true, openWorldHint: false },
       inputSchema: {
         query: z.string().optional().describe(
-          "Plain-text query, auto-expanded by the SDK into lex/vec/hyde variants, fused via " +
-          "RRF-ranked. Set rerank=true for LLM reranking. Mutually exclusive with 'searches'."
+          "Plain-text query searched through BM25 and vector retrieval, then fused via RRF. " +
+          "Set expand=true for LLM expansion or rerank=true for LLM reranking. Mutually exclusive with 'searches'."
         ),
         searches: z.array(subSearchSchema).max(10).optional().describe(
           "Typed sub-queries to execute (lex/vec/hyde). First gets 2x weight. Use for precise " +
@@ -353,13 +353,16 @@ Intent-aware lex (C++ performance, not sports):
         intent: z.string().optional().describe(
           "Background context to disambiguate the query. Example: query='performance', intent='web page load times and Core Web Vitals'. Does not search on its own."
         ),
+        expand: z.boolean().optional().default(false).describe(
+          "Expand a plain query using LLM-generated lex/vec/hyde variants (default: false)."
+        ),
         rerank: z.boolean().optional().default(false).describe(
           "Rerank results using LLM (default: false). Set to true for higher-quality ranking."
         ),
       },
     },
-    async ({ query, searches, limit, minScore, candidateLimit, collections, intent, rerank }) => {
-      // Require exactly one of `query` (plain text, auto-expanded) or `searches` (typed sub-queries).
+    async ({ query, searches, limit, minScore, candidateLimit, collections, intent, expand, rerank }) => {
+      // Require exactly one of `query` (plain text) or `searches` (typed sub-queries).
       if (!query && (!searches || searches.length === 0)) {
         return {
           content: [{ type: "text" as const, text: "Error: provide either 'query' (plain text) or 'searches' (typed sub-queries)" }],
@@ -376,7 +379,7 @@ Intent-aware lex (C++ performance, not sports):
       // Use default collections if none specified
       const effectiveCollections = collections ?? await store.getDefaultCollectionNames();
 
-      // Plain `query` is auto-expanded by the SDK (expand → fuse, optionally rerank);
+      // Plain `query` runs lex + vec by default (optionally expand/rerank);
       // `searches` runs the caller's typed sub-queries directly.
       const searchOptions = query
         ? { query }
@@ -388,6 +391,7 @@ Intent-aware lex (C++ performance, not sports):
         limit,
         minScore,
         candidateLimit,
+        expand,
         rerank,
         intent,
       });

@@ -38,7 +38,7 @@ qmd multi-get "#abc123,#def432" --format md
 fields that you write yourself.** You are a better query expander than the
 built-in model: you know the user's actual goal, the domain vocabulary, and the
 nearby-but-wrong concepts to avoid. Do not just paste the user's words into
-`qmd query "..."` and hope the expansion model guesses right — supply the
+`qmd query "..."` and hope hybrid retrieval guesses right — supply the
 `intent:` and craft the lexical and semantic terms deliberately (see
 [Pick the right search mode](#pick-the-right-search-mode)).
 
@@ -82,14 +82,15 @@ expansion model):
 
 You do not need all four every time, but you should almost always write at least
 `intent:` plus one of `lex:`/`vec:`. A bare `qmd query "the user's sentence"`
-throws away the context only you have and relies on the built-in expander to
-reconstruct it — prefer the structured form.
+uses that same text for lexical and vector retrieval. It throws away the
+context only you have — prefer the structured form.
 
 If you genuinely have nothing to expand (a single rare token, a verbatim phrase),
 that is a job for `qmd search`, not bare `qmd query`:
 
 ```bash
 qmd query --format json --explain $'intent: ...\nlex: ...\nvec: ...'  # inspect ranking
+qmd query --expand "ambiguous natural-language query"                    # opt into LLM expansion
 qmd query --rerank $'intent: ...\nlex: ...\nvec: ...'               # opt into LLM reranking
 ```
 
@@ -281,8 +282,8 @@ server configuration.
   line-numbered; piping breaks docid resolution, the header, and virtual paths.
 - **Do not lean on query expansion.** Write `intent:`/`lex:`/`vec:`/`hyde:`
   yourself. A bare `qmd query "user sentence"` discards the context only you
-  have. Results use RRF ranking by default; add `--rerank` only when LLM
-  reranking is worth the extra latency.
+  have. Results use lex + vec RRF by default; add `--expand` or `--rerank` only
+  when extra model latency is worthwhile.
 - **Do not overuse semantic search.** If you know exact titles or terms, BM25 is
   faster and often better.
 - **Do not mutate indexes casually.** `qmd collection add`, `qmd update`, and

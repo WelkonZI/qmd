@@ -36,7 +36,8 @@ qmd embed
 # Search across everything
 qmd search "project timeline"           # Fast keyword search
 qmd vsearch "how to deploy"             # Semantic search
-qmd query "quarterly planning process"  # Hybrid search (reranking off by default)
+qmd query "quarterly planning process"  # Hybrid lex + vec RRF search
+qmd query "quarterly planning process" --expand  # Add LLM expansion
 qmd query "quarterly planning process" --rerank  # Hybrid + reranking
 
 # Get a specific document
@@ -152,6 +153,7 @@ Point any MCP client at `http://localhost:8181/mcp` to connect.
 | `query` | `searches` | array | Typed sub-queries (`lex`/`vec`/`hyde`), 1–10. **Required.** First gets 2x weight. |
 | `query` | `collections` | string[] | Filter by collection names (OR). **Array only** — singular `collection` is silently ignored. |
 | `query` | `intent` | string | Disambiguation context (does not search on its own) |
+| `query` | `expand` | boolean | Run LLM query expansion (default **false**); set true to enable |
 | `query` | `limit` | number | Max results (default 10) |
 | `query` | `minScore` | number | Minimum relevance 0–1 (default 0) |
 | `query` | `candidateLimit` | number | Max candidates to rerank (default 40) |
@@ -238,7 +240,7 @@ const store3 = await createStore({ dbPath: './index.sqlite' })
 The unified `search()` method handles both simple queries and pre-expanded structured queries:
 
 ```typescript
-// Simple query — auto-expanded via LLM, then BM25 + vector RRF
+// Simple query — original text runs through BM25 + vector RRF
 const results = await store.search({ query: "authentication flow" })
 
 // With options
@@ -262,6 +264,9 @@ const results3 = await store.search({
 
 // Enable reranking for higher-quality ranking
 const reranked = await store.search({ query: "auth", rerank: true })
+
+// Enable LLM query expansion
+const expandedSearch = await store.search({ query: "auth", expand: true })
 ```
 
 For direct backend access:
@@ -427,7 +432,7 @@ The SDK requires explicit `dbPath` — no defaults are assumed. This makes it sa
                         ▼                             ▼
                ┌────────────────┐            ┌────────────────┐
                │ Query Expansion│            │  Original Query│
-               │  (fine-tuned)  │            │   (×2 weight)  │
+               │   (optional)   │            │   (×2 weight)  │
                └───────┬────────┘            └───────┬────────┘
                        │                             │
                        │ 2 alternative queries       │
@@ -461,6 +466,7 @@ The SDK requires explicit `dbPath` — no defaults are assumed. This makes it sa
                                       ▼
                           ┌───────────────────────┐
                           │    LLM Re-ranking     │
+                          │      (optional)       │
                           │  (qwen3-reranker)     │
                           │  Yes/No + logprobs    │
                           └───────────┬───────────┘
@@ -486,14 +492,14 @@ The SDK requires explicit `dbPath` — no defaults are assumed. This makes it sa
 
 ### Fusion Strategy
 
-The `query` command uses **Reciprocal Rank Fusion (RRF)** with position-aware blending:
+The `query` command uses **Reciprocal Rank Fusion (RRF)**, with optional position-aware reranker blending:
 
-1. **Query Expansion**: Original query (×2 for weighting) + 1 LLM variation
+1. **Optional Query Expansion** (`--expand`): Original query (×2 for weighting) + 1 LLM variation
 2. **Parallel Retrieval**: Each query searches both FTS and vector indexes
 3. **RRF Fusion**: Combine all result lists using `score = Σ(1/(k+rank+1))` where k=60
 4. **Top-Rank Bonus**: Documents ranking #1 in any list get +0.05, #2-3 get +0.02
 5. **Top-K Selection**: Take top 30 candidates for reranking
-6. **Re-ranking**: LLM scores each document (yes/no with logprobs confidence)
+6. **Optional Re-ranking** (`--rerank`): LLM scores each document (yes/no with logprobs confidence)
 7. **Position-Aware Blending**:
    - RRF rank 1-3: 75% retrieval, 25% reranker (preserves exact matches)
    - RRF rank 4-10: 60% retrieval, 40% reranker
@@ -767,7 +773,7 @@ qmd collection update-cmd wiki                         # clear
 ├──────────┬───────────────────────────────────────────────────────┤
 │ search   │ BM25 full-text search only                           │
 │ vsearch  │ Vector semantic search only                          │
-│ query    │ Hybrid: FTS + Vector + Query Expansion + Re-ranking  │
+│ query    │ Hybrid: FTS + Vector + RRF; expansion/rerank opt-in  │
 └──────────┴───────────────────────────────────────────────────────┘
 ```
 
@@ -780,6 +786,9 @@ qmd vsearch "how to login"
 
 # Hybrid search (RRF; reranking disabled by default)
 qmd query "user authentication"
+
+# Hybrid search with LLM query expansion
+qmd query "user authentication" --expand
 
 # Hybrid search with LLM reranking
 qmd query "user authentication" --rerank
@@ -801,6 +810,7 @@ and `deep-search` (→ `query`).
 --explain          # Include retrieval score traces (query, JSON/CLI output)
 --index <name>     # Use named index
 --intent "<text>"  # Disambiguation context (e.g. "web page load times")
+--expand           # Enable LLM query expansion (disabled by default)
 --rerank           # Enable LLM reranking (disabled by default)
 --no-rerank        # Skip LLM reranking (default; compatibility flag)
 -C, --candidate-limit <n>  # Max candidates to rerank (default: 40)
@@ -1166,7 +1176,7 @@ Supported for `.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.go`, and `.rs` files. Enabl
 ### Query Flow (Hybrid)
 
 ```
-Query ──► LLM Expansion ──► [Original, Variant 1, Variant 2]
+Query ──► Optional LLM Expansion ──► [Original, Variant 1, Variant 2]
                 │
       ┌─────────┴─────────┐
       ▼                   ▼
@@ -1188,7 +1198,7 @@ Query ──► LLM Expansion ──► [Original, Variant 1, Variant 2]
          Top 30 candidates
                 │
                 ▼
-         LLM Re-ranking
+         Optional LLM Re-ranking
          (yes/no + logprob confidence)
                 │
                 ▼

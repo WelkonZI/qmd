@@ -2004,6 +2004,7 @@ type OutputOptions = {
   context?: string;      // Optional context for query expansion
   candidateLimit?: number;  // Max candidates to rerank (default: 40)
   intent?: string;       // Domain intent for disambiguation
+  expand?: boolean;      // Enable LLM query expansion
   skipRerank?: boolean;  // Skip LLM reranking, use RRF scores only
   chunkStrategy?: ChunkStrategy;  // "auto" (default) or "regex"
   fullPath?: boolean;    // Show realpath instead of qmd:// URI (relative to $PWD when subpath)
@@ -2383,14 +2384,14 @@ function filterByCollections<T extends { filepath?: string; file?: string }>(res
 /**
  * Parse structured search query syntax.
  * Lines starting with lex:, vec:, or hyde: are routed directly.
- * Plain lines without prefix go through query expansion.
+ * Plain lines without prefix use default lex + vec retrieval.
  * 
  * Returns null if this is a plain query (single line, no prefix).
  * Returns ExpandedQuery[] if structured syntax detected.
  * Throws if multiple plain lines (ambiguous).
  * 
  * Examples:
- *   "CAP theorem"                    -> null (plain query, use expansion)
+ *   "CAP theorem"                    -> null (plain lex + vec query)
  *   "lex: CAP theorem"               -> [{ type: 'lex', query: 'CAP theorem' }]
  *   "lex: CAP\nvec: consistency"     -> [{ type: 'lex', ... }, { type: 'vec', ... }]
  *   "CAP\nconsistency"               -> throws (multiple plain lines)
@@ -2455,7 +2456,7 @@ function parseStructuredQuery(query: string): ParsedStructuredQuery | null {
     }
 
     if (rawLines.length === 1) {
-      // Single plain line -> implicit expand
+      // Single plain line -> default lex + vec query
       return null;
     }
 
@@ -2584,6 +2585,8 @@ async function querySearch(query: string, opts: OutputOptions, _embedModel: stri
 
   // Check for structured query syntax (lex:/vec:/hyde:/intent: prefixes)
   const parsed = parseStructuredQuery(query);
+  const explicitExpand = !parsed && /^expand:\s*/i.test(query.trim());
+  const searchQuery = explicitExpand ? query.trim().replace(/^expand:\s*/i, "") : query;
   // Intent can come from --intent flag or from intent: line in query document
   const intent = opts.intent || parsed?.intent;
 
@@ -2634,12 +2637,13 @@ async function querySearch(query: string, opts: OutputOptions, _embedModel: stri
         },
       });
     } else {
-      // Standard hybrid query with automatic expansion
-      results = await hybridQuery(store, query, {
+      // Standard lex + vec hybrid query; expansion is opt-in.
+      results = await hybridQuery(store, searchQuery, {
         collection: singleCollection,
         limit: opts.all ? 500 : (opts.limit || 10),
         minScore: opts.minScore || 0,
         candidateLimit: opts.candidateLimit,
+        expand: opts.expand || explicitExpand,
         skipRerank: opts.skipRerank,
         explain: !!opts.explain,
         intent,
@@ -2693,7 +2697,7 @@ async function querySearch(query: string, opts: OutputOptions, _embedModel: stri
     const structuredQueries = parsed?.searches;
     const displayQuery = structuredQueries
       ? (structuredQueries.find(s => s.type === 'lex')?.query || structuredQueries.find(s => s.type === 'vec')?.query || query)
-      : query;
+      : searchQuery;
 
     outputResults(results.map(r => ({
       file: r.file,
@@ -2762,6 +2766,7 @@ function parseCLI() {
       "full-path": { type: "boolean" },  // show on-disk paths instead of qmd:// (get/multi-get/search/query)
       // Query options
       "candidate-limit": { type: "string", short: "C" },
+      expand: { type: "boolean", default: false },
       rerank: { type: "boolean", default: false },
       "no-rerank": { type: "boolean", default: false },
       "no-gpu": { type: "boolean", default: false },
@@ -2834,6 +2839,7 @@ function parseCLI() {
     collection: values.collection as string[] | undefined,
     lineNumbers: !!values["line-numbers"],
     candidateLimit: values["candidate-limit"] ? parseInt(String(values["candidate-limit"]), 10) : undefined,
+    expand: !!values.expand,
     skipRerank: !!values["no-rerank"] || !values.rerank,
     explain: !!values.explain,
     intent: values.intent as string | undefined,
@@ -3266,7 +3272,7 @@ function showHelp(): void {
   console.log("  qmd <command> [options]");
   console.log("");
   console.log("Primary commands:");
-  console.log("  qmd query <query>             - Hybrid search with auto expansion + RRF ranking");
+  console.log("  qmd query <query>             - Hybrid lex + vec search with RRF ranking");
   console.log("  qmd query 'lex:..\\nvec:...'   - Structured query document (you provide lex/vec/hyde lines)");
   console.log("  qmd search <query>            - Full-text BM25 keywords (no LLM)");
   console.log("  qmd vsearch <query>           - Vector similarity only");
@@ -3293,13 +3299,13 @@ function showHelp(): void {
   console.log("  qmd cleanup                   - Clear caches, vacuum DB");
   console.log("");
   console.log("Query syntax (qmd query):");
-  console.log("  QMD queries are either a single expand query (no prefix) or a multi-line");
+  console.log("  QMD queries are either a single lex + vec query or a multi-line");
   console.log("  document where every line is typed with lex:, vec:, or hyde:. This grammar");
   console.log("  matches the docs in docs/SYNTAX.md and is enforced in the CLI.");
   console.log("");
   const grammar = [
-    `query          = expand_query | query_document ;`,
-    `expand_query   = text | explicit_expand ;`,
+    `query          = plain_query | explicit_expand | query_document ;`,
+    `plain_query    = text ;`,
     `explicit_expand= "expand:" text ;`,
     `query_document = [ intent_line ] { typed_line } ;`,
     `intent_line    = "intent:" text newline ;`,
@@ -3316,7 +3322,7 @@ function showHelp(): void {
   }
   console.log("");
   console.log("  Examples:");
-  console.log("    qmd query \"how does auth work\"                # single-line → implicit expand");
+  console.log("    qmd query \"how does auth work\"                # single-line → lex + vec");
   console.log("    qmd query $'lex: CAP theorem\\nvec: consistency'  # typed query document");
   console.log("    qmd query $'lex: \"exact matches\" sports -baseball'  # phrase + negation lex search");
   console.log("    qmd query $'hyde: Hypothetical answer text'       # hyde-only document");
@@ -3344,6 +3350,7 @@ function showHelp(): void {
   console.log("  --min-score <num>          - Minimum similarity score");
   console.log("  --full                     - Output full document instead of snippet");
   console.log("  -C, --candidate-limit <n>  - Max candidates to rerank (default 40, lower = faster)");
+  console.log("  --expand                   - Enable LLM query expansion (disabled by default)");
   console.log("  --rerank                   - Enable LLM reranking (disabled by default)");
   console.log("  --no-rerank                - Skip LLM reranking (default; retained for compatibility)");
   console.log("  --no-gpu                   - Force CPU mode for llama.cpp operations (same as QMD_FORCE_CPU=1)");

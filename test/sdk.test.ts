@@ -640,6 +640,26 @@ describe("search (unified API)", () => {
     }
   });
 
+  test("search() skips query expansion by default", async () => {
+    const dbPath = join(testDir, "default-no-expansion-test.sqlite");
+    const noExpansionStore = await createStore({
+      dbPath,
+      config: {
+        collections: {},
+        models: {
+          generate: join(testDir, "missing-generation-model.gguf"),
+        },
+      },
+    });
+
+    try {
+      await expect(noExpansionStore.search({ query: "no matching documents" }))
+        .resolves.toEqual([]);
+    } finally {
+      await noExpansionStore.close();
+    }
+  });
+
   test("search() forwards candidateLimit to structured search", async () => {
     const results = await store.search({
       queries: [
@@ -654,8 +674,8 @@ describe("search (unified API)", () => {
     expect(results).toHaveLength(1);
   });
 
-  // Tests below use search({ query: ... }) which triggers LLM query expansion
-  describe.skipIf(!!process.env.CI)("with LLM query expansion", () => {
+  // Tests below use search({ query: ... }) which performs hybrid lex + vec search
+  describe.skipIf(!!process.env.CI)("with plain hybrid search", () => {
     test("search() with query and rerank:false returns results", async () => {
       const results = await store.search({ query: "authentication", rerank: false });
       expect(results.length).toBeGreaterThan(0);

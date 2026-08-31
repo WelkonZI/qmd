@@ -3617,6 +3617,48 @@ describe("Embedding batching", () => {
     }
   });
 
+  test("hybridQuery expands only when explicitly enabled", async () => {
+    const store = await createTestStore();
+
+    try {
+      await insertTestDocument(store.db, "docs", {
+        name: "original-query-result",
+        title: "Original Result",
+        body: "# Original Result\n\noriginalneedle",
+      });
+      await insertTestDocument(store.db, "docs", {
+        name: "second-original-query-result",
+        title: "Second Original Result",
+        body: "# Second Original Result\n\noriginalneedle",
+      });
+      await insertTestDocument(store.db, "docs", {
+        name: "expanded-query-result",
+        title: "Expanded Result",
+        body: "# Expanded Result\n\nexpandedneedle",
+      });
+      store.expandQuery = vi.fn(async () => [
+        { type: "lex" as const, query: "expandedneedle" },
+      ]);
+
+      const defaultResults = await hybridQuery(store, "originalneedle");
+      const expandedResults = await hybridQuery(store, "originalneedle", { expand: true });
+
+      expect(defaultResults).toHaveLength(2);
+      expect(defaultResults.map(result => result.title)).toEqual(expect.arrayContaining([
+        "Original Result",
+        "Second Original Result",
+      ]));
+      expect(expandedResults).toHaveLength(3);
+      expect(expandedResults.map(result => result.title)).toEqual(expect.arrayContaining([
+        "Original Result",
+        "Second Original Result",
+        "Expanded Result",
+      ]));
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
   test("hybridQuery skips reranking by default", async () => {
     const store = await createTestStore();
 

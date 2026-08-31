@@ -4657,7 +4657,7 @@ export interface SearchHooks {
   onStrongSignal?: (topScore: number) => void;
   /** Query expansion starting */
   onExpandStart?: () => void;
-  /** Query expansion complete. Empty array = strong signal skip. elapsedMs = time taken. */
+  /** Query expansion complete. elapsedMs = time taken. */
   onExpand?: (original: string, expanded: ExpandedQuery[], elapsedMs: number) => void;
   /** Embedding starting (vec/hyde queries) */
   onEmbedStart?: (count: number) => void;
@@ -4676,6 +4676,7 @@ export interface HybridQueryOptions {
   candidateLimit?: number;  // default RERANK_CANDIDATE_LIMIT
   explain?: boolean;        // include backend/RRF/rerank score traces
   intent?: string;          // domain intent hint for disambiguation
+  expand?: boolean;         // run LLM query expansion (default false)
   skipRerank?: boolean;     // skip LLM reranking, use only RRF scores
   chunkStrategy?: ChunkStrategy;
   hooks?: SearchHooks;
@@ -4716,16 +4717,16 @@ export function getHybridRrfWeights(rankedListMeta: RankedListMeta[]): number[] 
 }
 
 /**
- * Hybrid search: BM25 + vector + query expansion + RRF + chunked reranking.
+ * Hybrid search: BM25 + vector + RRF, with optional query expansion and reranking.
  *
  * Pipeline:
- * 1. BM25 probe → skip expansion if strong signal
- * 2. expandQuery() → typed query variants (lex/vec/hyde)
+ * 1. BM25 probe
+ * 2. Optional expandQuery() → typed query variants (lex/vec/hyde)
  * 3. Type-routed search: original→vector, lex→FTS, vec/hyde→vector
  * 4. RRF fusion → slice to candidateLimit
  * 5. chunkDocument() + keyword-best-chunk selection
- * 6. rerank on chunks (NOT full bodies — O(tokens) trap)
- * 7. Position-aware score blending (RRF rank × reranker score)
+ * 6. Optional rerank on chunks (NOT full bodies — O(tokens) trap)
+ * 7. Optional position-aware score blending (RRF rank × reranker score)
  * 8. Dedup by file, filter by minScore, slice to limit
  */
 export async function hybridQuery(
@@ -4739,6 +4740,7 @@ export async function hybridQuery(
   const collection = options?.collection;
   const explain = options?.explain ?? false;
   const intent = options?.intent;
+  const expand = options?.expand ?? false;
   const skipRerank = options?.skipRerank ?? true;
   const hooks = options?.hooks;
 
@@ -4749,7 +4751,7 @@ export async function hybridQuery(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='vectors_vec'`
   ).get();
 
-  // Step 1: BM25 probe — strong signal skips expensive LLM expansion
+  // Step 1: BM25 probe — strong signal skips expensive LLM expansion when enabled
   // When intent is provided, disable strong-signal bypass — the obvious BM25
   // match may not be what the caller wants (e.g. "performance" with intent
   // "web page load times" should NOT shortcut to a sports-performance doc).
@@ -4757,20 +4759,20 @@ export async function hybridQuery(
   const initialFts = store.searchFTS(query, 20, collection);
   const topScore = initialFts[0]?.score ?? 0;
   const secondScore = initialFts[1]?.score ?? 0;
-  const hasStrongSignal = !intent && initialFts.length > 0
+  const hasStrongSignal = expand && !intent && initialFts.length > 0
     && topScore >= STRONG_SIGNAL_MIN_SCORE
     && (topScore - secondScore) >= STRONG_SIGNAL_MIN_GAP;
 
   if (hasStrongSignal) hooks?.onStrongSignal?.(topScore);
 
   // Step 2: Expand query (or skip if strong signal)
-  hooks?.onExpandStart?.();
-  const expandStart = Date.now();
-  const expanded = hasStrongSignal
-    ? []
-    : await store.expandQuery(query, undefined, intent);
-
-  hooks?.onExpand?.(query, expanded, Date.now() - expandStart);
+  let expanded: ExpandedQuery[] = [];
+  if (expand && !hasStrongSignal) {
+    hooks?.onExpandStart?.();
+    const expandStart = Date.now();
+    expanded = await store.expandQuery(query, undefined, intent);
+    hooks?.onExpand?.(query, expanded, Date.now() - expandStart);
+  }
 
   // Seed with initial FTS results (avoid re-running original query FTS)
   if (initialFts.length > 0) {

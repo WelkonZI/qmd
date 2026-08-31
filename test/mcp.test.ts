@@ -1121,6 +1121,7 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     expect(refreshTool.annotations.idempotentHint).toBe(false);
 
     const queryTool = json.result.tools.find((t: any) => t.name === "query");
+    expect(queryTool.inputSchema.properties.expand.default).toBe(false);
     expect(queryTool.inputSchema.properties.rerank.default).toBe(false);
   });
 

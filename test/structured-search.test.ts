@@ -77,7 +77,7 @@ function parseStructuredQuery(query: string): ExpandedQuery[] | null {
 }
 
 describe("parseStructuredQuery", () => {
-  describe("plain queries (returns null for normal expansion)", () => {
+  describe("plain queries (returns null for default hybrid search)", () => {
     test("single line without prefix", () => {
       expect(parseStructuredQuery("CAP theorem")).toBeNull();
       expect(parseStructuredQuery("distributed systems")).toBeNull();

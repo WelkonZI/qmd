@@ -148,12 +148,14 @@ export type UpdateResult = {
  * Options for the unified search() method.
  */
 export interface SearchOptions {
-  /** Simple query string — will be auto-expanded via LLM */
+  /** Simple query string — searched via BM25 + vector RRF */
   query?: string;
-  /** Pre-expanded queries (from expandQuery) — skips auto-expansion */
+  /** Pre-expanded queries (from expandQuery) — executes typed searches directly */
   queries?: ExpandedQuery[];
-  /** Domain intent hint — steers expansion and reranking */
+  /** Domain intent hint — steers expansion and reranking when enabled */
   intent?: string;
+  /** Expand query using LLM (default: false) */
+  expand?: boolean;
   /** Rerank results using LLM (default: false) */
   rerank?: boolean;
   /** Filter to a specific collection */
@@ -226,7 +228,7 @@ export interface QMDStore {
 
   // ── Search ──────────────────────────────────────────────────────────
 
-  /** Full search: query expansion + multi-signal retrieval + LLM reranking */
+  /** Hybrid BM25 + vector search with optional expansion and reranking */
   search(options: SearchOptions): Promise<HybridQueryResult[]>;
 
   /** BM25 keyword search (fast, no LLM) */
@@ -413,13 +415,14 @@ export async function createStore(options: StoreOptions): Promise<QMDStore> {
         });
       }
 
-      // Simple query string — use hybridQuery (expand + search + rerank)
+      // Simple query string — use hybridQuery (lex + vec, optional expansion/reranking)
       return hybridQuery(internal, opts.query!, {
         collection: collections[0],
         limit: opts.limit,
         minScore: opts.minScore,
         explain: opts.explain,
         intent: opts.intent,
+        expand: opts.expand === true,
         candidateLimit: opts.candidateLimit,
         skipRerank,
         chunkStrategy: opts.chunkStrategy,
